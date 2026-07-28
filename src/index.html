@@ -254,6 +254,81 @@
       </section>
     </div>
 
+    <!-- 釘配列の図（視覚的確認） -->
+    <section class="bg-white rounded-xl shadow-sm border border-slate-200 p-5 mt-6 print-full">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="font-semibold text-slate-900">
+          釘配列図
+          <span class="text-xs font-normal text-slate-400">― {{ current.patternName || ('パターン' + (currentIndex + 1)) }}</span>
+        </h2>
+        <span v-if="diagram" class="text-xs text-slate-400 num">
+          面材 {{ formatInt(current.width) }} × {{ formatInt(current.height) }} mm ／ 釘 {{ nails.length }} 本
+        </span>
+      </div>
+
+      <div v-if="diagram" class="overflow-x-auto">
+        <!-- viewBox は :view-box.camel で指定（in-DOM テンプレートでは
+             ブラウザが属性名を小文字化し :viewBox が無視されるため）。 -->
+        <svg :view-box.camel="'0 0 ' + diagram.svgW + ' ' + diagram.svgH"
+          :width="diagram.svgW" :height="diagram.svgH"
+          :style="{ width: diagram.svgW + 'px', maxWidth: '100%', height: 'auto' }"
+          class="mx-auto block" role="img" aria-label="釘配列図">
+
+          <!-- 面材の枠 -->
+          <rect :x="diagram.frameX" :y="diagram.frameY" :width="diagram.drawW" :height="diagram.drawH"
+            fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" />
+
+          <!-- 中立軸 x₀（縦）・y₀（横） -->
+          <template v-if="diagram.x0 !== null">
+            <line :x1="diagram.x0" :y1="diagram.frameY" :x2="diagram.x0" :y2="diagram.frameY + diagram.drawH"
+              stroke="#6366f1" stroke-width="1" stroke-dasharray="5 3" />
+            <text :x="diagram.x0" :y="diagram.frameY - 6" text-anchor="middle"
+              class="num" font-size="11" fill="#6366f1">
+              x₀ = {{ sig(diagram.x0val, 4) }}
+            </text>
+            <line :x1="diagram.frameX" :y1="diagram.y0" :x2="diagram.frameX + diagram.drawW" :y2="diagram.y0"
+              stroke="#10b981" stroke-width="1" stroke-dasharray="5 3" />
+            <text :x="diagram.frameX + diagram.drawW + 4" :y="diagram.y0 + 4" text-anchor="start"
+              class="num" font-size="11" fill="#059669">
+              y₀ = {{ sig(diagram.y0val, 4) }}
+            </text>
+          </template>
+
+          <!-- X 軸目盛（下端） -->
+          <g v-for="t in diagram.xTicks" :key="'xt' + t.v">
+            <line :x1="t.p" :y1="diagram.axisBottom" :x2="t.p" :y2="diagram.axisBottom + 4"
+              stroke="#cbd5e1" stroke-width="1" />
+            <text :x="t.p" :y="diagram.axisBottom + 16" text-anchor="middle"
+              class="num" font-size="10" fill="#94a3b8">{{ t.v }}</text>
+          </g>
+
+          <!-- Y 軸目盛（左端） -->
+          <g v-for="t in diagram.yTicks" :key="'yt' + t.v">
+            <line :x1="diagram.axisLeft - 4" :y1="t.p" :x2="diagram.axisLeft" :y2="t.p"
+              stroke="#cbd5e1" stroke-width="1" />
+            <text :x="diagram.axisLeft - 7" :y="t.p + 3" text-anchor="end"
+              class="num" font-size="10" fill="#94a3b8">{{ t.v }}</text>
+          </g>
+
+          <!-- 釘 -->
+          <g v-for="p in diagram.pts" :key="'n' + p.i">
+            <circle :cx="p.cx" :cy="p.cy" r="4" fill="#334155" stroke="#fff" stroke-width="1">
+              <title>釘 {{ p.i }}: ({{ p.nx }}, {{ p.ny }})</title>
+            </circle>
+          </g>
+        </svg>
+
+        <p class="text-xs text-slate-400 mt-2 text-center">
+          原点 (0, 0) は左下。破線は弾性中立軸（<span class="text-indigo-500">x₀</span> /
+          <span class="text-emerald-600">y₀</span>）。釘にカーソルを合わせると座標を表示します。
+        </p>
+      </div>
+
+      <p v-else class="text-sm text-slate-400">
+        面材寸法と釘配列を入力すると、ここに釘配列図が表示されます。
+      </p>
+    </section>
+
     <footer class="text-xs text-slate-400 mt-6 no-print">
       計算根拠: グレー本 3.2 面材張り耐力要素の詳細計算法で用いる釘配列諸定数の計算。
       面材・軸材は剛体、軸材どうしはピン接合、平面保持仮定を前提とします。
@@ -330,6 +405,67 @@
             return out;
           }
           return this.parseCoordLines(c.coordsText);
+        },
+        // 釘配列の SVG 図（面材の枠・釘位置・中立軸 x₀/y₀）を描くための幾何情報。
+        // 工学座標（x は右、y は上）を SVG 座標（y は下向き）へ変換して返す。
+        diagram() {
+          const W = Number(this.current.width) || 0;
+          const H = Number(this.current.height) || 0;
+          const nails = this.nails;
+          if (!(W > 0) || !(H > 0) || nails.length === 0) return null;
+
+          const pad = 44;              // ラベル・寸法用の余白 [px]
+          const maxDim = 460;          // 描画領域の長辺の目標サイズ [px]
+
+          // 描画ドメインは「面材枠 (0,0)-(W,H) と全釘」の外接矩形。
+          // 釘が面材からはみ出す配列でもクリップせず、はみ出しを可視化する。
+          const xs = nails.map(n => n.x);
+          const ys = nails.map(n => n.y);
+          const minX = Math.min(0, ...xs);
+          const maxX = Math.max(W, ...xs);
+          const minY = Math.min(0, ...ys);
+          const maxY = Math.max(H, ...ys);
+          const domW = maxX - minX;
+          const domH = maxY - minY;
+
+          const scale = maxDim / Math.max(domW, domH);
+          const svgW = domW * scale + pad * 2;
+          const svgH = domH * scale + pad * 2;
+
+          // 面材枠の描画位置・寸法（左下原点、y 反転）。
+          const drawW = W * scale;
+          const drawH = H * scale;
+
+          // 工学座標 → SVG 座標（y を上下反転して原点を左下に見せる）。
+          const mapX = x => pad + (x - minX) * scale;
+          const mapY = y => pad + (maxY - y) * scale;
+          const frameX = mapX(0);
+          const frameY = mapY(H);
+
+          const pts = nails.map((n, i) => ({
+            i: i + 1,
+            cx: mapX(n.x),
+            cy: mapY(n.y),
+            nx: n.x,
+            ny: n.y
+          }));
+
+          // 座標の目盛（重複を除いた昇順）。格子入力でも座標入力でも軸に目盛を打つ。
+          const uniq = arr => Array.from(new Set(arr)).sort((a, b) => a - b);
+          const xTicks = uniq(nails.map(n => n.x)).map(x => ({ v: x, p: mapX(x) }));
+          const yTicks = uniq(nails.map(n => n.y)).map(y => ({ v: y, p: mapY(y) }));
+
+          const r = this.result;
+          return {
+            svgW, svgH, pad, drawW, drawH, frameX, frameY, scale, W, H,
+            pts, xTicks, yTicks,
+            x0: r ? mapX(r.x0) : null,
+            y0: r ? mapY(r.y0) : null,
+            x0val: r ? r.x0 : null,
+            y0val: r ? r.y0 : null,
+            axisBottom: mapY(minY),
+            axisLeft: mapX(minX)
+          };
         },
         steps() {
           if (!this.result) return [];
